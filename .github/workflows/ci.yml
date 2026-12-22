@@ -26,6 +26,9 @@ jobs:
       matrix:
         os: [ ubuntu-latest ]
     runs-on: ${{ matrix.os }}
+    env:
+      # Secrets are not exposed to Dependabot/fork PRs: Sonar steps are skipped when empty.
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     defaults:
       run:
         shell: bash
@@ -50,6 +53,7 @@ jobs:
             ${{ runner.os }}-nuget-
 
       - name: Cache Sonar packages
+        if: env.SONAR_TOKEN != ''
         uses: actions/cache@v6.1.0
         with:
           path: ~/.sonar/cache
@@ -59,22 +63,25 @@ jobs:
         run: dotnet restore WebBundler.sln
 
       - name: Setup Java
+        if: env.SONAR_TOKEN != ''
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 21
 
       - name: Install SonarScanner
+        if: env.SONAR_TOKEN != ''
         run: dotnet tool install --global dotnet-sonarscanner
 
       - name: Sonar Begin
+        if: env.SONAR_TOKEN != ''
         run: |
           export PATH="$PATH:$HOME/.dotnet/tools"
           dotnet sonarscanner begin \
             /k:"${{ secrets.SONAR_PROJECT_KEY }}" \
             /o:"${{ secrets.SONAR_ORG }}" \
             /d:sonar.host.url="https://sonarcloud.io" \
-            /d:sonar.token="${{ secrets.SONAR_TOKEN }}" \
+            /d:sonar.token="$SONAR_TOKEN" \
             /d:sonar.cs.opencover.reportsPaths="TestResults/**/coverage.opencover.xml" \
             /d:sonar.coverage.exclusions="**/Program.cs,**/*Tests.cs,**/*Renderer.cs,**/Console*Input.cs,**/casino.core/Properties/Languages/Resources.Designer.cs" \
             /d:sonar.exclusions="**/coveragereport/**" \
@@ -106,9 +113,10 @@ jobs:
           fi
 
       - name: Sonar End
+        if: env.SONAR_TOKEN != ''
         run: |
           export PATH="$PATH:$HOME/.dotnet/tools"
-          dotnet sonarscanner end /d:sonar.token="${{ secrets.SONAR_TOKEN }}"
+          dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
 
       - name: Install ReportGenerator tool
         run: |
