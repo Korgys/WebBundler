@@ -32,6 +32,7 @@ public sealed class BundleBuildService
         var messages = new List<BuildMessage>();
         var seenOutputs = new HashSet<string>(GetPathComparer());
         var rootDirectory = NormalizeDirectory(request.Context.RootDirectory);
+        var generatedOutputs = GetGeneratedOutputs(request, rootDirectory);
         string? manifestOutputPath = null;
 
         if (!string.IsNullOrWhiteSpace(request.ManifestOutput))
@@ -70,7 +71,7 @@ public sealed class BundleBuildService
                 continue;
             }
 
-            var resolvedInputs = ResolveInputs(rootDirectory, bundle.Inputs, messages, bundle.Output, out var inputsResolved);
+            var resolvedInputs = ResolveInputs(rootDirectory, bundle.Inputs, generatedOutputs, messages, bundle.Output, out var inputsResolved);
             if (!inputsResolved || resolvedInputs.Count == 0)
             {
                 continue;
@@ -83,6 +84,15 @@ public sealed class BundleBuildService
                     messages,
                     out var candidates))
             {
+                continue;
+            }
+
+            if (OverwritesInput(candidates.CandidateOutputs, resolvedInputs))
+            {
+                messages.Add(new BuildMessage(
+                    BuildSeverity.Error,
+                    $"Bundle '{bundle.Output}' output or source map path would overwrite one of its inputs.",
+                    Path: bundle.Output));
                 continue;
             }
 
@@ -176,6 +186,7 @@ public sealed class BundleBuildService
         var outputs = new List<AssetOutput>();
         var seenOutputs = new HashSet<string>(GetPathComparer());
         var rootDirectory = NormalizeDirectory(request.Context.RootDirectory);
+        var generatedOutputs = GetGeneratedOutputs(request, rootDirectory);
 
         if (!string.IsNullOrWhiteSpace(request.ManifestOutput))
         {
@@ -206,7 +217,7 @@ public sealed class BundleBuildService
                 continue;
             }
 
-            var resolvedInputs = ResolveInputs(rootDirectory, bundle.Inputs, messages, bundle.Output, out var inputsResolved);
+            var resolvedInputs = ResolveInputs(rootDirectory, bundle.Inputs, generatedOutputs, messages, bundle.Output, out var inputsResolved);
             if (!inputsResolved || resolvedInputs.Count == 0)
             {
                 continue;
@@ -219,6 +230,15 @@ public sealed class BundleBuildService
                     messages,
                     out var candidates))
             {
+                continue;
+            }
+
+            if (OverwritesInput(candidates.CandidateOutputs, resolvedInputs))
+            {
+                messages.Add(new BuildMessage(
+                    BuildSeverity.Error,
+                    $"Bundle '{bundle.Output}' output or source map path would overwrite one of its inputs.",
+                    Path: bundle.Output));
                 continue;
             }
 
@@ -292,9 +312,42 @@ public sealed class BundleBuildService
         }
     }
 
+    private static HashSet<string> GetGeneratedOutputs(BundleBuildRequest request, string rootDirectory)
+    {
+        var generatedOutputs = new HashSet<string>(GetPathComparer());
+        if (!string.IsNullOrWhiteSpace(request.ManifestOutput))
+        {
+            generatedOutputs.Add(NormalizePath(ResolvePath(rootDirectory, request.ManifestOutput)));
+        }
+
+        foreach (var bundle in request.Bundles)
+        {
+            if (string.IsNullOrWhiteSpace(bundle.Output))
+            {
+                continue;
+            }
+
+            var outputPath = ResolvePath(rootDirectory, bundle.Output);
+            generatedOutputs.Add(NormalizePath(outputPath));
+            if (bundle.SourceMap == true)
+            {
+                generatedOutputs.Add(NormalizePath(GetSourceMapOutputPath(outputPath)));
+            }
+        }
+
+        return generatedOutputs;
+    }
+
+    private static bool OverwritesInput(IReadOnlyCollection<string> candidateOutputs, IReadOnlyList<string> resolvedInputs)
+    {
+        var inputs = new HashSet<string>(resolvedInputs.Select(NormalizePath), GetPathComparer());
+        return candidateOutputs.Any(path => inputs.Contains(NormalizePath(path)));
+    }
+
     private List<string> ResolveInputs(
         string rootDirectory,
         IReadOnlyList<string> patterns,
+        IReadOnlySet<string> generatedOutputs,
         ICollection<BuildMessage> messages,
         string bundleOutput,
         out bool success)
@@ -315,7 +368,11 @@ public sealed class BundleBuildService
                 continue;
             }
 
-            var matches = ResolvePattern(rootDirectory, pattern).ToList();
+            // Generated outputs are excluded from glob matches so a rebuild does not re-bundle them.
+            var isGlob = ContainsGlob(pattern);
+            var matches = ResolvePattern(rootDirectory, pattern)
+                .Where(match => !isGlob || !generatedOutputs.Contains(NormalizePath(match)))
+                .ToList();
             if (matches.Count == 0)
             {
                 success = false;
