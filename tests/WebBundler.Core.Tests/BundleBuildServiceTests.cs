@@ -820,6 +820,83 @@ public sealed class BundleBuildServiceTests
         Assert.IsFalse(File.Exists(Path.Combine(workspace.Root, "dist/site.css")));
     }
 
+    [TestMethod]
+    public void RejectsOutputThatOverwritesAnInput()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.Write("in.js", "window.source = true;\n");
+
+        var service = new BundleBuildService(DefaultAssetMinifiers.Create(), fileSystem: new PhysicalAssetFileSystem());
+        var result = service.Build(new BundleBuildRequest(
+            new BuildContext(workspace.Root),
+            [
+                new AssetBundleDefinition
+                {
+                    Output = "in.js",
+                    Inputs = ["in.js"],
+                    Type = BundleType.JavaScript,
+                    Minify = true
+                }
+            ]));
+
+        Assert.IsFalse(result.Succeeded);
+        Assert.HasCount(0, result.Outputs);
+        Assert.IsTrue(result.Messages.Any(message => message.Message.Contains("would overwrite one of its inputs", StringComparison.Ordinal)));
+        Assert.AreEqual("window.source = true;\n", File.ReadAllText(Path.Combine(workspace.Root, "in.js")));
+    }
+
+    [TestMethod]
+    public void PreflightRejectsOutputThatOverwritesAnInput()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.Write("in.js", "window.source = true;\n");
+
+        var service = new BundleBuildService(DefaultAssetMinifiers.Create(), fileSystem: new PhysicalAssetFileSystem());
+        var result = service.Preflight(new BundleBuildRequest(
+            new BuildContext(workspace.Root),
+            [
+                new AssetBundleDefinition
+                {
+                    Output = "in.js",
+                    Inputs = ["in.js"],
+                    Type = BundleType.JavaScript
+                }
+            ]));
+
+        Assert.IsFalse(result.Succeeded);
+        Assert.IsTrue(result.Messages.Any(message => message.Message.Contains("would overwrite one of its inputs", StringComparison.Ordinal)));
+    }
+
+    [TestMethod]
+    public void GlobInputsExcludeGeneratedOutputsOnRebuild()
+    {
+        using var workspace = new TestWorkspace();
+        workspace.Write("a.js", "window.a = true;");
+        workspace.Write("b.js", "window.b = true;");
+
+        var service = new BundleBuildService(DefaultAssetMinifiers.Create(), fileSystem: new PhysicalAssetFileSystem());
+        var request = new BundleBuildRequest(
+            new BuildContext(workspace.Root),
+            [
+                new AssetBundleDefinition
+                {
+                    Output = "out.js",
+                    Inputs = ["*.js"],
+                    Type = BundleType.JavaScript
+                }
+            ]);
+
+        var first = service.Build(request);
+        var firstOutput = File.ReadAllText(Path.Combine(workspace.Root, "out.js"));
+        var second = service.Build(request);
+        var secondOutput = File.ReadAllText(Path.Combine(workspace.Root, "out.js"));
+
+        Assert.IsTrue(first.Succeeded);
+        Assert.IsTrue(second.Succeeded);
+        Assert.HasCount(2, second.Outputs[0].SourceFiles);
+        Assert.AreEqual(firstOutput, secondOutput);
+    }
+
     private static void AssertThrows<TException>(Action action)
         where TException : Exception
     {
