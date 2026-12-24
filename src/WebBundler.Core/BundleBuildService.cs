@@ -56,70 +56,8 @@ public sealed class BundleBuildService
 
         foreach (var bundle in request.Bundles)
         {
-            if (string.IsNullOrWhiteSpace(bundle.Output))
+            if (!TryPrepareBundle(rootDirectory, bundle, generatedOutputs, seenOutputs, messages, out var resolvedInputs, out var candidates))
             {
-                messages.Add(new BuildMessage(BuildSeverity.Error, "Bundle output path is required."));
-                continue;
-            }
-
-            if (bundle.Inputs.Count == 0)
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Bundle '{bundle.Output}' must define at least one input.",
-                    Path: bundle.Output));
-                continue;
-            }
-
-            var resolvedInputs = ResolveInputs(rootDirectory, bundle.Inputs, generatedOutputs, messages, bundle.Output, out var inputsResolved);
-            if (!inputsResolved || resolvedInputs.Count == 0)
-            {
-                continue;
-            }
-
-            if (!TryCalculateCandidateOutputs(
-                    rootDirectory,
-                    bundle,
-                    resolvedInputs,
-                    messages,
-                    out var candidates))
-            {
-                continue;
-            }
-
-            if (OverwritesInput(candidates.CandidateOutputs, resolvedInputs))
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Bundle '{bundle.Output}' output or source map path would overwrite one of its inputs.",
-                    Path: bundle.Output));
-                continue;
-            }
-
-            if (seenOutputs.Contains(NormalizePath(candidates.OutputPath)))
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Multiple bundles resolve to the same output path '{bundle.Output}', which conflicts with an existing output.",
-                    Path: bundle.Output));
-                continue;
-            }
-
-            if (candidates.SourceMapOutputPath is not null && seenOutputs.Contains(NormalizePath(candidates.SourceMapOutputPath)))
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Bundle '{bundle.Output}' source map output path conflicts with an existing output.",
-                    Path: bundle.Output));
-                continue;
-            }
-
-            if (!TryReserveOutputs(seenOutputs, candidates.CandidateOutputs))
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Bundle '{bundle.Output}' output or source map path conflicts with an existing output.",
-                    Path: bundle.Output));
                 continue;
             }
 
@@ -143,16 +81,7 @@ public sealed class BundleBuildService
                 }
             }
 
-            outputs.Add(new AssetOutput(
-                candidates.FinalOutputPath,
-                resolvedInputs,
-                candidates.Fingerprint?.Value,
-                Encoding.UTF8.GetByteCount(candidates.Content),
-                ComputeHash(candidates.Content))
-            {
-                LogicalOutputPath = bundle.Output,
-                Type = bundle.Type
-            });
+            outputs.Add(CreateAssetOutput(bundle, resolvedInputs, candidates));
 
             messages.Add(new BuildMessage(
                 BuildSeverity.Info,
@@ -202,83 +131,12 @@ public sealed class BundleBuildService
 
         foreach (var bundle in request.Bundles)
         {
-            if (string.IsNullOrWhiteSpace(bundle.Output))
-            {
-                messages.Add(new BuildMessage(BuildSeverity.Error, "Bundle output path is required."));
-                continue;
-            }
-
-            if (bundle.Inputs.Count == 0)
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Bundle '{bundle.Output}' must define at least one input.",
-                    Path: bundle.Output));
-                continue;
-            }
-
-            var resolvedInputs = ResolveInputs(rootDirectory, bundle.Inputs, generatedOutputs, messages, bundle.Output, out var inputsResolved);
-            if (!inputsResolved || resolvedInputs.Count == 0)
+            if (!TryPrepareBundle(rootDirectory, bundle, generatedOutputs, seenOutputs, messages, out var resolvedInputs, out var candidates))
             {
                 continue;
             }
 
-            if (!TryCalculateCandidateOutputs(
-                    rootDirectory,
-                    bundle,
-                    resolvedInputs,
-                    messages,
-                    out var candidates))
-            {
-                continue;
-            }
-
-            if (OverwritesInput(candidates.CandidateOutputs, resolvedInputs))
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Bundle '{bundle.Output}' output or source map path would overwrite one of its inputs.",
-                    Path: bundle.Output));
-                continue;
-            }
-
-            if (seenOutputs.Contains(NormalizePath(candidates.OutputPath)))
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Multiple bundles resolve to the same output path '{bundle.Output}', which conflicts with an existing output.",
-                    Path: bundle.Output));
-                continue;
-            }
-
-            if (candidates.SourceMapOutputPath is not null && seenOutputs.Contains(NormalizePath(candidates.SourceMapOutputPath)))
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Bundle '{bundle.Output}' source map output path conflicts with an existing output.",
-                    Path: bundle.Output));
-                continue;
-            }
-
-            if (!TryReserveOutputs(seenOutputs, candidates.CandidateOutputs))
-            {
-                messages.Add(new BuildMessage(
-                    BuildSeverity.Error,
-                    $"Bundle '{bundle.Output}' output or source map path conflicts with an existing output.",
-                    Path: bundle.Output));
-                continue;
-            }
-
-            outputs.Add(new AssetOutput(
-                candidates.FinalOutputPath,
-                resolvedInputs,
-                candidates.Fingerprint?.Value,
-                Encoding.UTF8.GetByteCount(candidates.Content),
-                ComputeHash(candidates.Content))
-            {
-                LogicalOutputPath = bundle.Output,
-                Type = bundle.Type
-            });
+            outputs.Add(CreateAssetOutput(bundle, resolvedInputs, candidates));
 
             messages.Add(new BuildMessage(
                 BuildSeverity.Info,
@@ -288,6 +146,103 @@ public sealed class BundleBuildService
 
         return new BundleBuildResult(outputs, messages);
     }
+
+    private bool TryPrepareBundle(
+        string rootDirectory,
+        AssetBundleDefinition bundle,
+        IReadOnlySet<string> generatedOutputs,
+        HashSet<string> seenOutputs,
+        List<BuildMessage> messages,
+        out List<string> resolvedInputs,
+        out BundleOutputCandidates candidates)
+    {
+        resolvedInputs = [];
+        candidates = null!;
+
+        if (string.IsNullOrWhiteSpace(bundle.Output))
+        {
+            messages.Add(new BuildMessage(BuildSeverity.Error, "Bundle output path is required."));
+            return false;
+        }
+
+        if (bundle.Inputs.Count == 0)
+        {
+            messages.Add(new BuildMessage(
+                BuildSeverity.Error,
+                $"Bundle '{bundle.Output}' must define at least one input.",
+                Path: bundle.Output));
+            return false;
+        }
+
+        resolvedInputs = ResolveInputs(rootDirectory, bundle.Inputs, generatedOutputs, messages, bundle.Output, out var inputsResolved);
+        if (!inputsResolved || resolvedInputs.Count == 0)
+        {
+            return false;
+        }
+
+        if (!TryCalculateCandidateOutputs(
+                rootDirectory,
+                bundle,
+                resolvedInputs,
+                messages,
+                out candidates))
+        {
+            return false;
+        }
+
+        if (OverwritesInput(candidates.CandidateOutputs, resolvedInputs))
+        {
+            messages.Add(new BuildMessage(
+                BuildSeverity.Error,
+                $"Bundle '{bundle.Output}' output or source map path would overwrite one of its inputs.",
+                Path: bundle.Output));
+            return false;
+        }
+
+        if (seenOutputs.Contains(NormalizePath(candidates.OutputPath)))
+        {
+            messages.Add(new BuildMessage(
+                BuildSeverity.Error,
+                $"Multiple bundles resolve to the same output path '{bundle.Output}', which conflicts with an existing output.",
+                Path: bundle.Output));
+            return false;
+        }
+
+        if (candidates.SourceMapOutputPath is not null && seenOutputs.Contains(NormalizePath(candidates.SourceMapOutputPath)))
+        {
+            messages.Add(new BuildMessage(
+                BuildSeverity.Error,
+                $"Bundle '{bundle.Output}' source map output path conflicts with an existing output.",
+                Path: bundle.Output));
+            return false;
+        }
+
+        if (!TryReserveOutputs(seenOutputs, candidates.CandidateOutputs))
+        {
+            messages.Add(new BuildMessage(
+                BuildSeverity.Error,
+                $"Bundle '{bundle.Output}' output or source map path conflicts with an existing output.",
+                Path: bundle.Output));
+            return false;
+        }
+
+        return true;
+    }
+
+    private static AssetOutput CreateAssetOutput(
+        AssetBundleDefinition bundle,
+        IReadOnlyList<string> resolvedInputs,
+        BundleOutputCandidates candidates) =>
+        new(
+            candidates.FinalOutputPath,
+            resolvedInputs,
+            candidates.Fingerprint?.Value,
+            Encoding.UTF8.GetByteCount(candidates.Content),
+            ComputeHash(candidates.Content))
+        {
+            LogicalOutputPath = bundle.Output,
+            Type = bundle.Type
+        };
 
     private static void AddDuplicateOutputMessages(
         IEnumerable<AssetBundleDefinition> bundles,
